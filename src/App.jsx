@@ -86,6 +86,9 @@ export default function Dashboard() {
   const [dragPreview, setDragPreview] = useState(null);
   const [fixedReference, setFixedReference] = useState(INITIAL_TOTAL_EFFORT);
   const [editingFte, setEditingFte] = useState(null); // { name, value }
+  const [fteTarget, setFteTarget] = useState(TOTAL_FTE_TARGET);
+  const [editingFteTarget, setEditingFteTarget] = useState(false);
+  const [editingFteTargetValue, setEditingFteTargetValue] = useState('');
 
   const hasLoadedRef = useRef(false);
   const dragStateRef = useRef(null);
@@ -105,6 +108,7 @@ export default function Dashboard() {
           })));
           if (parsed.nextId) setNextId(parsed.nextId);
           if (parsed.fixedReference) setFixedReference(parsed.fixedReference);
+          if (parsed.fteTarget) setFteTarget(parsed.fteTarget);
         }
       }
       setStorageStatus('saved');
@@ -121,7 +125,7 @@ export default function Dashboard() {
     setStorageStatus('saving');
     const timeout = setTimeout(() => {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ projects, nextId, fixedReference }));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ projects, nextId, fixedReference, fteTarget }));
         setStorageStatus('saved');
       } catch {
         setStorageStatus('error');
@@ -198,18 +202,18 @@ export default function Dashboard() {
       combined = combined.map(d => {
         if (d.name !== dragPreview.name) return d;
         const previewPct = Math.max(0, Math.min(200, dragPreview.pct));
-        const previewFte = (previewPct / 100) * TOTAL_FTE_TARGET;
+        const previewFte = (previewPct / 100) * fteTarget;
         return { ...d, forecast: previewPct, forecastFte: previewFte };
       });
     }
     return combined;
-  }, [top10, others, totalCurrentEffort, fixedReference, otherCurrentEffort, otherForecastEffort, otherCurrentFTE, otherForecastFTE, dragPreview]);
+  }, [top10, others, totalCurrentEffort, fixedReference, otherCurrentEffort, otherForecastEffort, otherCurrentFTE, otherForecastFTE, dragPreview, fteTarget]);
 
   const maxBarValue = Math.max(...chartData.map(d => Math.max(d.current, d.forecast))) * 1.25;
 
   const totalForecastWeight = fixedReference > 0 ? (totalForecastEffort / fixedReference) * 100 : 0;
   const weightGap = totalForecastWeight - 100;
-  const fteGap = totalForecastFTE - TOTAL_FTE_TARGET;
+  const fteGap = totalForecastFTE - fteTarget;
 
   const overUnderColor = Math.abs(weightGap) < 0.1 ? '#059669' : weightGap > 0 ? '#DC2626' : '#D97706';
   const overUnderLabel = Math.abs(weightGap) < 0.1
@@ -225,10 +229,10 @@ export default function Dashboard() {
       return updated.map(p => ({
         ...p,
         currentFTE: newCurrentTotal > 0
-          ? Number((((Number(p.currentEffort) || 0) / newCurrentTotal) * TOTAL_FTE_TARGET).toFixed(2))
+          ? Number((((Number(p.currentEffort) || 0) / newCurrentTotal) * fteTarget).toFixed(2))
           : 0,
         forecastFTE: fixedReference > 0
-          ? Number((((Number(p.forecastEffort) || 0) / fixedReference) * TOTAL_FTE_TARGET).toFixed(2))
+          ? Number((((Number(p.forecastEffort) || 0) / fixedReference) * fteTarget).toFixed(2))
           : 0,
       }));
     });
@@ -269,11 +273,25 @@ export default function Dashboard() {
     })));
   }
 
+  function changeFteTarget(newTarget) {
+    const t = Math.max(1, Number(newTarget) || TOTAL_FTE_TARGET);
+    setFteTarget(t);
+    setProjects(prev => {
+      const total = prev.reduce((s, p) => s + (Number(p.currentEffort) || 0), 0);
+      return prev.map(p => ({
+        ...p,
+        currentFTE: total > 0 ? Number((((Number(p.currentEffort) || 0) / total) * t).toFixed(2)) : 0,
+        forecastFTE: fixedReference > 0 ? Number((((Number(p.forecastEffort) || 0) / fixedReference) * t).toFixed(2)) : 0,
+      }));
+    });
+  }
+
   function resetToOriginal() {
     if (!confirm('Reset all projects to the original 25 and clear saved data?')) return;
     setProjects(makeInitialState());
     setNextId(26);
     setFixedReference(INITIAL_TOTAL_EFFORT);
+    setFteTarget(TOTAL_FTE_TARGET);
     try { localStorage.removeItem(STORAGE_KEY); } catch {}
   }
 
@@ -282,8 +300,8 @@ export default function Dashboard() {
     const fe = Number(newProj.forecastEffort) || 0;
     if (!newProj.name.trim()) return;
     const newTotal = totalCurrentEffort + ce;
-    const newCurrentFTE = newTotal > 0 ? Number(((ce / newTotal) * TOTAL_FTE_TARGET).toFixed(2)) : 0;
-    const newForecastFTE = fixedReference > 0 ? Number(((fe / fixedReference) * TOTAL_FTE_TARGET).toFixed(2)) : 0;
+    const newCurrentFTE = newTotal > 0 ? Number(((ce / newTotal) * fteTarget).toFixed(2)) : 0;
+    const newForecastFTE = fixedReference > 0 ? Number(((fe / fixedReference) * fteTarget).toFixed(2)) : 0;
     setProjects(prev => [...prev, {
       id: nextId,
       name: newProj.name,
@@ -329,7 +347,7 @@ export default function Dashboard() {
       return next.map(p => ({
         ...p,
         forecastFTE: fixedReference > 0
-          ? Number(((p.forecastEffort / fixedReference) * TOTAL_FTE_TARGET).toFixed(2))
+          ? Number(((p.forecastEffort / fixedReference) * fteTarget).toFixed(2))
           : 0,
       }));
     });
@@ -516,7 +534,7 @@ export default function Dashboard() {
       const newFte = parseFloat(editingFte?.value);
       if (!isNaN(newFte) && newFte >= 0) {
         // Convert FTE → % of fixedReference → reuse drag-commit logic
-        const newPct = TOTAL_FTE_TARGET > 0 ? (newFte / TOTAL_FTE_TARGET) * 100 : 0;
+        const newPct = fteTarget > 0 ? (newFte / fteTarget) * 100 : 0;
         commitForecastDrag(name, newPct);
       }
       setEditingFte(null);
@@ -608,7 +626,39 @@ export default function Dashboard() {
           <MetricCard
             label="Total FTE (forecast)"
             value={totalForecastFTE.toFixed(2)}
-            sublabel={`vs target ${TOTAL_FTE_TARGET} FTE`}
+            sublabel={
+              <span>
+                vs target{' '}
+                {editingFteTarget ? (
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={editingFteTargetValue}
+                    onChange={(e) => setEditingFteTargetValue(e.target.value)}
+                    onBlur={() => { changeFteTarget(editingFteTargetValue); setEditingFteTarget(false); }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') { changeFteTarget(editingFteTargetValue); setEditingFteTarget(false); }
+                      if (e.key === 'Escape') setEditingFteTarget(false);
+                    }}
+                    ref={(el) => el && el.focus()}
+                    style={{
+                      width: 46, fontSize: 11, fontWeight: 700,
+                      color: ING_ORANGE, border: `1.5px solid ${ING_ORANGE}`,
+                      borderRadius: 4, padding: '0 3px', textAlign: 'center', outline: 'none',
+                    }}
+                  />
+                ) : (
+                  <span
+                    title="Click to edit FTE target"
+                    style={{ cursor: 'text', borderBottom: `1px dashed ${ING_ORANGE}`, color: ING_ORANGE, fontWeight: 700 }}
+                    onClick={() => { setEditingFteTargetValue(String(fteTarget)); setEditingFteTarget(true); }}
+                  >
+                    {fteTarget}
+                  </span>
+                )}{' '}FTE
+              </span>
+            }
             delta={Math.abs(fteGap) > 0.01 ? fteGap : null}
             deltaIsGap
           />
