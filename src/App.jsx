@@ -85,6 +85,7 @@ export default function Dashboard() {
   const [storageStatus, setStorageStatus] = useState('loading');
   const [dragPreview, setDragPreview] = useState(null);
   const [fixedReference, setFixedReference] = useState(INITIAL_TOTAL_EFFORT);
+  const [editingFte, setEditingFte] = useState(null); // { name, value }
 
   const hasLoadedRef = useRef(false);
   const dragStateRef = useRef(null);
@@ -508,12 +509,76 @@ export default function Dashboard() {
     const forecast = chartData[index]?.forecast ?? 0;
     const isClose = Math.abs(current - forecast) < maxBarValue * 0.04;
     const offsetY = isClose ? -22 : 0;
+    const name = chartData[index]?.name;
+    const isEditing = editingFte?.name === name;
+
+    const commitFteEdit = () => {
+      const newFte = parseFloat(editingFte?.value);
+      if (!isNaN(newFte) && newFte >= 0) {
+        // Convert FTE → % of fixedReference → reuse drag-commit logic
+        const newPct = TOTAL_FTE_TARGET > 0 ? (newFte / TOTAL_FTE_TARGET) * 100 : 0;
+        commitForecastDrag(name, newPct);
+      }
+      setEditingFte(null);
+    };
+
+    if (isEditing) {
+      const inputW = 52;
+      const inputH = 20;
+      const labelY = y - 8 + offsetY;
+      return (
+        <g>
+          <circle cx={cx} cy={y} r={3.5} fill={ING_ORANGE} stroke="#fff" strokeWidth={1.5} />
+          <foreignObject
+            x={cx - inputW / 2}
+            y={labelY - inputH + 2}
+            width={inputW}
+            height={inputH}
+          >
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={editingFte.value}
+              onChange={(e) => setEditingFte({ name, value: e.target.value })}
+              onBlur={commitFteEdit}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { e.preventDefault(); commitFteEdit(); }
+                if (e.key === 'Escape') setEditingFte(null);
+              }}
+              ref={(el) => el && el.focus()}
+              style={{
+                width: '100%',
+                height: '100%',
+                fontSize: 10,
+                fontWeight: 700,
+                color: ING_ORANGE,
+                border: `1.5px solid ${ING_ORANGE}`,
+                borderRadius: 4,
+                padding: '0 3px',
+                textAlign: 'center',
+                outline: 'none',
+                background: '#fff',
+                boxSizing: 'border-box',
+              }}
+            />
+          </foreignObject>
+        </g>
+      );
+    }
+
     return (
-      <g>
+      <g style={{ cursor: 'text' }} onClick={() => setEditingFte({ name, value: Number(value).toFixed(2) })}>
         <circle cx={cx} cy={y} r={3.5} fill={ING_ORANGE} stroke="#fff" strokeWidth={1.5} />
         <text x={cx} y={y - 8 + offsetY} textAnchor="middle" fontSize={11} fontWeight={600} fill={ING_ORANGE}>
           {Number(value).toFixed(2)}
         </text>
+        {/* Wider invisible hit target so the small number is easy to click */}
+        <rect
+          x={cx - 18} y={y - 22 + offsetY}
+          width={36} height={18}
+          fill="transparent"
+        />
       </g>
     );
   };
