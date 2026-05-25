@@ -6,6 +6,7 @@ const STORAGE_KEY = 'ing-allocation:projects-v1';
 const ING_ORANGE = '#FD6200';
 const ING_LIGHT = '#FFD1B0';
 const ING_TINT = '#FFF4EC';
+const TOTAL_FTE_TARGET = 110;
 
 const INITIAL_PROJECTS = [
   { name: 'One CDWH', currentEffort: 4675, currentFTE: 22.30 },
@@ -35,7 +36,7 @@ const INITIAL_PROJECTS = [
   { name: 'DGS', currentEffort: 37, currentFTE: 0.18 },
 ];
 
-const TOTAL_FTE_TARGET = 110;
+const INITIAL_TOTAL_EFFORT = INITIAL_PROJECTS.reduce((s, p) => s + p.currentEffort, 0);
 
 function makeInitialState() {
   return INITIAL_PROJECTS.map((p, i) => ({
@@ -55,6 +56,9 @@ export default function Dashboard() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [newProj, setNewProj] = useState({ name: '', currentEffort: '', forecastEffort: '' });
   const [storageStatus, setStorageStatus] = useState('loading');
+  const [dragPreview, setDragPreview] = useState(null);
+  const [fixedReference, setFixedReference] = useState(INITIAL_TOTAL_EFFORT);
+
   const hasLoadedRef = useRef(false);
   const dragStateRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -68,6 +72,7 @@ export default function Dashboard() {
         if (parsed.projects && Array.isArray(parsed.projects)) {
           setProjects(parsed.projects);
           if (parsed.nextId) setNextId(parsed.nextId);
+          if (parsed.fixedReference) setFixedReference(parsed.fixedReference);
         }
       }
       setStorageStatus('saved');
@@ -84,14 +89,14 @@ export default function Dashboard() {
     setStorageStatus('saving');
     const timeout = setTimeout(() => {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ projects, nextId }));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ projects, nextId, fixedReference }));
         setStorageStatus('saved');
       } catch {
         setStorageStatus('error');
       }
     }, 400);
     return () => clearTimeout(timeout);
-  }, [projects, nextId]);
+  }, [projects, nextId, fixedReference]);
 
   const totalCurrentEffort = useMemo(
     () => projects.reduce((s, p) => s + (Number(p.currentEffort) || 0), 0),
@@ -110,7 +115,6 @@ export default function Dashboard() {
     [projects]
   );
 
-  // Top 10 ranking: pinned first, then by max(current, forecast)
   const top10Ids = useMemo(() => {
     const pinned = projects.filter(p => p.pinned);
     const unpinned = projects.filter(p => !p.pinned);
@@ -144,7 +148,7 @@ export default function Dashboard() {
     const top10Data = top10.map(p => ({
       name: p.name,
       current: totalCurrentEffort > 0 ? (p.currentEffort / totalCurrentEffort) * 100 : 0,
-      forecast: totalForecastEffort > 0 ? (p.forecastEffort / totalForecastEffort) * 100 : 0,
+      forecast: fixedReference > 0 ? (p.forecastEffort / fixedReference) * 100 : 0,
       fte: p.currentFTE,
       forecastFte: p.forecastFTE,
       isOther: false,
@@ -152,25 +156,48 @@ export default function Dashboard() {
     const otherData = {
       name: `Other (${others.length})`,
       current: totalCurrentEffort > 0 ? (otherCurrentEffort / totalCurrentEffort) * 100 : 0,
-      forecast: totalForecastEffort > 0 ? (otherForecastEffort / totalForecastEffort) * 100 : 0,
+      forecast: fixedReference > 0 ? (otherForecastEffort / fixedReference) * 100 : 0,
       fte: otherCurrentFTE,
       forecastFte: otherForecastFTE,
       isOther: true,
     };
-    return [...top10Data, otherData];
-  }, [top10, others, totalCurrentEffort, totalForecastEffort, otherCurrentEffort, otherForecastEffort, otherCurrentFTE, otherForecastFTE]);
+    let combined = [...top10Data, otherData];
+    if (dragPreview) {
+      combined = combined.map(d => {
+        if (d.name !== dragPreview.name) return d;
+        const previewPct = Math.max(0, Math.min(200, dragPreview.pct));
+        const previewFte = (previewPct / 100) * TOTAL_FTE_TARGET;
+        return { ...d, forecast: previewPct, forecastFte: previewFte };
+      });
+    }
+    return combined;
+  }, [top10, others, totalCurrentEffort, fixedReference, otherCurrentEffort, otherForecastEffort, otherCurrentFTE, otherForecastFTE, dragPreview]);
 
   const maxBarValue = Math.max(...chartData.map(d => Math.max(d.current, d.forecast))) * 1.25;
+
+  const totalForecastWeight = fixedReference > 0 ? (totalForecastEffort / fixedReference) * 100 : 0;
+  const weightGap = totalForecastWeight - 100;
+  const fteGap = totalForecastFTE - TOTAL_FTE_TARGET;
+
+  const overUnderColor = Math.abs(weightGap) < 0.1 ? '#059669' : weightGap > 0 ? '#DC2626' : '#D97706';
+  const overUnderLabel = Math.abs(weightGap) < 0.1
+    ? 'On target'
+    : weightGap > 0
+      ? `Over-allocated by ${weightGap.toFixed(2)}% (${Math.abs(fteGap).toFixed(2)} FTE)`
+      : `Under-allocated by ${Math.abs(weightGap).toFixed(2)}% (${Math.abs(fteGap).toFixed(2)} FTE)`;
 
   function updateProject(id, field, value) {
     setProjects(prev => {
       const updated = prev.map(p => p.id === id ? { ...p, [field]: value } : p);
       const newCurrentTotal = updated.reduce((s, p) => s + (Number(p.currentEffort) || 0), 0);
-      const newForecastTotal = updated.reduce((s, p) => s + (Number(p.forecastEffort) || 0), 0);
       return updated.map(p => ({
         ...p,
-        currentFTE: newCurrentTotal > 0 ? Number((((Number(p.currentEffort) || 0) / newCurrentTotal) * TOTAL_FTE_TARGET).toFixed(2)) : 0,
-        forecastFTE: newForecastTotal > 0 ? Number((((Number(p.forecastEffort) || 0) / newForecastTotal) * TOTAL_FTE_TARGET).toFixed(2)) : 0,
+        currentFTE: newCurrentTotal > 0
+          ? Number((((Number(p.currentEffort) || 0) / newCurrentTotal) * TOTAL_FTE_TARGET).toFixed(2))
+          : 0,
+        forecastFTE: fixedReference > 0
+          ? Number((((Number(p.forecastEffort) || 0) / fixedReference) * TOTAL_FTE_TARGET).toFixed(2))
+          : 0,
       }));
     });
   }
@@ -206,6 +233,7 @@ export default function Dashboard() {
     if (!confirm('Reset all projects to the original 25 and clear saved data?')) return;
     setProjects(makeInitialState());
     setNextId(26);
+    setFixedReference(INITIAL_TOTAL_EFFORT);
     try { localStorage.removeItem(STORAGE_KEY); } catch {}
   }
 
@@ -214,9 +242,8 @@ export default function Dashboard() {
     const fe = Number(newProj.forecastEffort) || 0;
     if (!newProj.name.trim()) return;
     const newTotal = totalCurrentEffort + ce;
-    const newForecastTotal = totalForecastEffort + fe;
     const newCurrentFTE = newTotal > 0 ? Number(((ce / newTotal) * TOTAL_FTE_TARGET).toFixed(2)) : 0;
-    const newForecastFTE = newForecastTotal > 0 ? Number(((fe / newForecastTotal) * TOTAL_FTE_TARGET).toFixed(2)) : 0;
+    const newForecastFTE = fixedReference > 0 ? Number(((fe / fixedReference) * TOTAL_FTE_TARGET).toFixed(2)) : 0;
     setProjects(prev => [...prev, {
       id: nextId,
       name: newProj.name,
@@ -231,45 +258,36 @@ export default function Dashboard() {
     setShowAddModal(false);
   }
 
-  function handleForecastDrag(targetName, newPct) {
+  function commitForecastDrag(targetName, newPct) {
     setProjects(prev => {
       const isOtherCol = targetName.startsWith('Other (');
-      const targetProjects = isOtherCol
-        ? prev.filter(p => !top10Ids.has(p.id))
-        : prev.filter(p => p.name === targetName);
-      const restProjects = isOtherCol
-        ? prev.filter(p => top10Ids.has(p.id))
-        : prev.filter(p => p.name !== targetName);
+      const clamped = Math.max(0, Math.min(200, newPct));
+      const newTargetEffort = (clamped / 100) * fixedReference;
 
-      const clamped = Math.max(0.1, Math.min(99.9, newPct));
-      const totalForecast = prev.reduce((s, p) => s + p.forecastEffort, 0);
-      if (totalForecast <= 0) return prev;
-
-      const targetCurrent = targetProjects.reduce((s, p) => s + p.forecastEffort, 0);
-      const restCurrent = restProjects.reduce((s, p) => s + p.forecastEffort, 0);
-
-      const newTargetTotal = (clamped / 100) * totalForecast;
-      const newRestTotal = totalForecast - newTargetTotal;
-
-      const targetScale = targetCurrent > 0 ? newTargetTotal / targetCurrent : 0;
-      const restScale = restCurrent > 0 ? newRestTotal / restCurrent : 0;
-
-      const updated = prev.map(p => {
-        const inTarget = isOtherCol ? !top10Ids.has(p.id) : p.name === targetName;
-        const scale = inTarget ? targetScale : restScale;
-        const newEffort = targetCurrent > 0 && restCurrent > 0
-          ? p.forecastEffort * scale
-          : inTarget
-            ? (targetProjects.length > 0 ? newTargetTotal / targetProjects.length : 0)
-            : (restProjects.length > 0 ? newRestTotal / restProjects.length : 0);
-        return { ...p, forecastEffort: Math.max(0, newEffort) };
-      });
-
-      const newForecastTotal = updated.reduce((s, p) => s + p.forecastEffort, 0);
-      return updated.map(p => ({
+      let next;
+      if (isOtherCol) {
+        const targets = prev.filter(p => !top10Ids.has(p.id));
+        const currentTotal = targets.reduce((s, p) => s + p.forecastEffort, 0);
+        if (currentTotal <= 0) {
+          const per = targets.length > 0 ? newTargetEffort / targets.length : 0;
+          next = prev.map(p => !top10Ids.has(p.id) ? { ...p, forecastEffort: per } : p);
+        } else {
+          const scale = newTargetEffort / currentTotal;
+          next = prev.map(p => !top10Ids.has(p.id)
+            ? { ...p, forecastEffort: Math.max(0, p.forecastEffort * scale) }
+            : p
+          );
+        }
+      } else {
+        next = prev.map(p => p.name === targetName
+          ? { ...p, forecastEffort: Math.max(0, newTargetEffort) }
+          : p
+        );
+      }
+      return next.map(p => ({
         ...p,
-        forecastFTE: newForecastTotal > 0
-          ? Number(((p.forecastEffort / newForecastTotal) * TOTAL_FTE_TARGET).toFixed(2))
+        forecastFTE: fixedReference > 0
+          ? Number(((p.forecastEffort / fixedReference) * TOTAL_FTE_TARGET).toFixed(2))
           : 0,
       }));
     });
@@ -278,16 +296,18 @@ export default function Dashboard() {
   function exportJSON() {
     const snapshot = {
       exportedAt: new Date().toISOString(),
+      fixedReference,
       totals: {
         currentEffort: Math.round(totalCurrentEffort),
         forecastEffort: Math.round(totalForecastEffort),
         currentFTE: Number(totalCurrentFTE.toFixed(2)),
         forecastFTE: Number(totalForecastFTE.toFixed(2)),
+        forecastWeightPct: Number(totalForecastWeight.toFixed(2)),
         projectCount: projects.length,
       },
       projects: projects.map(p => {
         const wt = totalCurrentEffort > 0 ? (p.currentEffort / totalCurrentEffort) * 100 : 0;
-        const fwt = totalForecastEffort > 0 ? (p.forecastEffort / totalForecastEffort) * 100 : 0;
+        const fwt = fixedReference > 0 ? (p.forecastEffort / fixedReference) * 100 : 0;
         return {
           name: p.name,
           currentEffort: Math.round(p.currentEffort),
@@ -305,8 +325,7 @@ export default function Dashboard() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const stamp = new Date().toISOString().slice(0, 10);
-    a.download = `ing-allocation-${stamp}.json`;
+    a.download = `ing-allocation-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -335,6 +354,7 @@ export default function Dashboard() {
         }));
         setProjects(imported);
         setNextId(imported.length + 1);
+        if (parsed.fixedReference) setFixedReference(parsed.fixedReference);
       } catch (err) {
         alert('Failed to parse JSON file: ' + err.message);
       }
@@ -343,9 +363,6 @@ export default function Dashboard() {
     event.target.value = '';
   }
 
-  const fteDelta = totalForecastFTE - totalCurrentFTE;
-
-  // Forecast bar shape with draggable top edge
   const ForecastBarShape = (props) => {
     const { x, y, width, height, payload, background } = props;
     const extraWidth = 10;
@@ -364,17 +381,25 @@ export default function Dashboard() {
         startPct: payload.forecast,
         pxPerPct,
       };
+      setDragPreview({ name: payload.name, pct: payload.forecast });
+
       const onMove = (ev) => {
         const s = dragStateRef.current;
         if (!s) return;
         const deltaPx = s.startY - ev.clientY;
         const deltaPct = deltaPx / s.pxPerPct;
-        handleForecastDrag(s.targetName, s.startPct + deltaPct);
+        const newPct = Math.max(0, Math.min(200, s.startPct + deltaPct));
+        setDragPreview({ name: s.targetName, pct: newPct });
       };
       const onUp = () => {
+        const finalState = dragStateRef.current;
         dragStateRef.current = null;
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
+        setDragPreview(prev => {
+          if (prev && finalState) commitForecastDrag(prev.name, prev.pct);
+          return null;
+        });
       };
       window.addEventListener('mousemove', onMove);
       window.addEventListener('mouseup', onUp);
@@ -441,14 +466,7 @@ export default function Dashboard() {
     return (
       <g>
         <circle cx={cx} cy={y} r={3.5} fill={ING_ORANGE} stroke="#fff" strokeWidth={1.5} />
-        <text
-          x={cx}
-          y={y - 8 + offsetY}
-          textAnchor="middle"
-          fontSize={11}
-          fontWeight={600}
-          fill={ING_ORANGE}
-        >
+        <text x={cx} y={y - 8 + offsetY} textAnchor="middle" fontSize={11} fontWeight={600} fill={ING_ORANGE}>
           {Number(value).toFixed(2)}
         </text>
       </g>
@@ -469,20 +487,21 @@ export default function Dashboard() {
           <MetricCard
             label="Total FTE (forecast)"
             value={totalForecastFTE.toFixed(2)}
-            sublabel="people"
-            delta={Math.abs(fteDelta) > 0.01 ? fteDelta : null}
+            sublabel={`vs target ${TOTAL_FTE_TARGET} FTE`}
+            delta={Math.abs(fteGap) > 0.01 ? fteGap : null}
+            deltaIsGap
           />
           <MetricCard label="Project count" value={projects.length} sublabel="active projects" />
         </div>
 
         <div className="border border-gray-200 rounded-lg p-5 mb-8 bg-white">
-          <div className="flex justify-between items-baseline mb-4">
+          <div className="flex justify-between items-baseline mb-2">
             <div>
               <h2 className="text-base font-semibold text-gray-900">
                 Effort weight % — current vs forecast
               </h2>
               <p className="text-xs text-gray-500 mt-0.5">
-                Drag the top edge of any dashed bar to reallocate forecast weight. Projects auto-promote into the top 10 if their forecast grows; use the pin in the table to force any project into the chart.
+                Drag the top edge of any dashed bar to adjust that project's forecast independently. Other projects stay put — totals can drift over or under 100% / 110 FTE.
               </p>
             </div>
             <div className="flex gap-4 text-xs text-gray-600">
@@ -493,13 +512,21 @@ export default function Dashboard() {
               <LegendItem orangeDot label="Forecast FTE" />
             </div>
           </div>
+          <div
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded mb-3 text-xs font-medium"
+            style={{
+              backgroundColor: Math.abs(weightGap) < 0.1 ? '#ECFDF5' : weightGap > 0 ? '#FEF2F2' : '#FFFBEB',
+              color: overUnderColor,
+              border: `1px solid ${overUnderColor}33`,
+            }}
+          >
+            <span>Forecast total: <strong>{totalForecastWeight.toFixed(2)}%</strong> · <strong>{totalForecastFTE.toFixed(2)} FTE</strong></span>
+            <span style={{ opacity: 0.5 }}>·</span>
+            <span>{overUnderLabel}</span>
+          </div>
           <div style={{ height: 420 }}>
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={chartData}
-                margin={{ top: 30, right: 20, left: 10, bottom: 70 }}
-                barCategoryGap="18%"
-              >
+              <BarChart data={chartData} margin={{ top: 30, right: 20, left: 10, bottom: 70 }} barCategoryGap="18%">
                 <XAxis
                   dataKey="name"
                   angle={-35}
@@ -642,7 +669,7 @@ export default function Dashboard() {
               {projects.map(p => {
                 const isTop10 = top10Ids.has(p.id);
                 const wt = totalCurrentEffort > 0 ? (p.currentEffort / totalCurrentEffort) * 100 : 0;
-                const fwt = totalForecastEffort > 0 ? (p.forecastEffort / totalForecastEffort) * 100 : 0;
+                const fwt = fixedReference > 0 ? (p.forecastEffort / fixedReference) * 100 : 0;
                 const wtDelta = fwt - wt;
                 return (
                   <tr
@@ -728,8 +755,22 @@ export default function Dashboard() {
                 <td className="px-3 py-2 text-right">100.00%</td>
                 <td className="px-3 py-2 text-right">{totalCurrentFTE.toFixed(2)}</td>
                 <td className="px-3 py-2 text-right">{Math.round(totalForecastEffort).toLocaleString()}</td>
-                <td className="px-3 py-2 text-right">100.00%</td>
-                <td className="px-3 py-2 text-right">{totalForecastFTE.toFixed(2)}</td>
+                <td className="px-3 py-2 text-right">
+                  <span style={{ color: overUnderColor }}>{totalForecastWeight.toFixed(2)}%</span>
+                  {Math.abs(weightGap) > 0.01 && (
+                    <span className="ml-1 text-[10px]" style={{ color: overUnderColor }}>
+                      ({weightGap > 0 ? '+' : ''}{weightGap.toFixed(2)})
+                    </span>
+                  )}
+                </td>
+                <td className="px-3 py-2 text-right">
+                  <span style={{ color: overUnderColor }}>{totalForecastFTE.toFixed(2)}</span>
+                  {Math.abs(fteGap) > 0.01 && (
+                    <span className="ml-1 text-[10px]" style={{ color: overUnderColor }}>
+                      ({fteGap > 0 ? '+' : ''}{fteGap.toFixed(2)})
+                    </span>
+                  )}
+                </td>
                 <td></td>
               </tr>
             </tfoot>
@@ -800,17 +841,19 @@ export default function Dashboard() {
   );
 }
 
-function MetricCard({ label, value, sublabel, delta }) {
+function MetricCard({ label, value, sublabel, delta, deltaIsGap }) {
+  const color = delta === null || delta === undefined
+    ? null
+    : deltaIsGap
+      ? (Math.abs(delta) < 0.5 ? '#059669' : delta > 0 ? '#DC2626' : '#D97706')
+      : (delta > 0 ? '#059669' : '#DC2626');
   return (
     <div className="border border-gray-200 rounded-lg p-4 bg-white">
       <div className="text-xs font-medium text-gray-500 uppercase tracking-wide">{label}</div>
       <div className="flex items-baseline gap-2 mt-1">
         <div className="text-2xl font-semibold text-gray-900">{value}</div>
         {delta !== null && delta !== undefined && (
-          <div
-            className="flex items-center gap-0.5 text-xs font-semibold"
-            style={{ color: delta > 0 ? '#059669' : '#DC2626' }}
-          >
+          <div className="flex items-center gap-0.5 text-xs font-semibold" style={{ color }}>
             {delta > 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
             {Math.abs(delta).toFixed(2)}
           </div>
